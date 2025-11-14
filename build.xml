@@ -1,0 +1,82 @@
+<project name="BulkEmailTest" default="compile" basedir=".">
+
+    <property name="src.dir" value="src"/>
+    <property name="build.dir" value="build"/>
+    <property name="lib.dir" value="lib"/>
+
+    <path id="classpath">
+        <fileset dir="${lib.dir}"><include name="**/*.jar"/></fileset>
+    </path>
+
+    <target name="init">
+        <mkdir dir="${build.dir}"/>
+        <mkdir dir="${lib.dir}"/>
+        <echo message="Directories created"/>
+    </target>
+
+    <target name="clean">
+        <delete dir="${build.dir}"/>
+        <echo message="Build directory cleaned"/>
+    </target>
+
+    <target name="download-deps" depends="init">
+        <echo message="Downloading AWS SDK and dependencies..."/>
+
+        <get src="https://repo1.maven.org/maven2/com/amazonaws/aws-java-sdk-ses/1.12.529/aws-java-sdk-ses-1.12.529.jar"
+             dest="${lib.dir}/aws-java-sdk-ses.jar" skipexisting="true"/>
+
+        <get src="https://repo1.maven.org/maven2/com/amazonaws/aws-java-sdk-core/1.12.529/aws-java-sdk-core-1.12.529.jar"
+             dest="${lib.dir}/aws-java-sdk-core.jar" skipexisting="true"/>
+
+        <get src="https://repo1.maven.org/maven2/org/apache/httpcomponents/httpclient/4.5.13/httpclient-4.5.13.jar"
+             dest="${lib.dir}/httpclient.jar" skipexisting="true"/>
+
+        <get src="https://repo1.maven.org/maven2/org/apache/httpcomponents/httpcore/4.4.15/httpcore-4.4.15.jar"
+             dest="${lib.dir}/httpcore.jar" skipexisting="true"/>
+
+        <get src="https://repo1.maven.org/maven2/commons-logging/commons-logging/1.2/commons-logging-1.2.jar"
+             dest="${lib.dir}/commons-logging.jar" skipexisting="true"/>
+
+        <get src="https://repo1.maven.org/maven2/com/fasterxml/jackson/core/jackson-databind/2.13.4/jackson-databind-2.13.4.jar"
+             dest="${lib.dir}/jackson-databind.jar" skipexisting="true"/>
+
+        <get src="https://repo1.maven.org/maven2/com/fasterxml/jackson/core/jackson-core/2.13.4/jackson-core-2.13.4.jar"
+             dest="${lib.dir}/jackson-core.jar" skipexisting="true"/>
+
+        <get src="https://repo1.maven.org/maven2/com/fasterxml/jackson/core/jackson-annotations/2.13.4/jackson-annotations-2.13.4.jar"
+             dest="${lib.dir}/jackson-annotations.jar" skipexisting="true"/>
+
+        <get src="https://repo1.maven.org/maven2/com/mysql/mysql-connector-j/9.4.0/mysql-connector-j-9.4.0.jar"
+             dest="${lib.dir}/mysql-connector-j-9.4.0.jar"
+             skipexisting="true"/>
+        <get src="https://repo1.maven.org/maven2/joda-time/joda-time/2.10.14/joda-time-2.10.14.jar"
+             dest="${lib.dir}/joda-time.jar" skipexisting="true"/>
+
+        <echo message="✓ All dependencies downloaded"/>
+    </target>
+
+    <target name="compile" depends="init,download-deps">
+        <echo message="Compiling Java sources..."/>
+        <javac srcdir="${src.dir}" destdir="${build.dir}"
+               includeantruntime="false" debug="true" encoding="UTF-8">
+            <classpath refid="classpath"/>
+        </javac>
+        <copy file="config.properties" todir="${build.dir}"/>
+        <echo message="✓ Compilation successful"/>
+    </target>
+
+    <target name="run" depends="compile">
+        <echo message="Running Bulk Email Test..."/>
+        <java classname="test.TestBulkEmail" fork="true">
+            <classpath>
+                <path refid="classpath"/>
+                <pathelement path="${build.dir}"/>
+            </classpath>
+        </java>
+    </target>
+
+    <target name="build" depends="clean,compile">
+        <echo message="Build complete!"/>
+    </target>
+
+</project>
