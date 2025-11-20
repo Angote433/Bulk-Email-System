@@ -85,7 +85,13 @@ public class DatabaseEmailRecipientService {
     public void logEmailWithRetry(String recipientEmail, String subject, String emailBody,
                                   String status, String errorMessage, int retryCount) {
         String query = "INSERT INTO email_logs (recipient_email, subject, email_body, status, error_message, retry_count, sent_at) " +
-                "VALUES (?, ?, ?, ?, ?, ?, NOW())";
+                "VALUES (?, ?, ?, ?, ?, ?, NOW()) " +
+                "ON DUPLICATE KEY UPDATE " +
+                "email_body = VALUES(email_body), " +
+                "status = VALUES(status), " +
+                "error_message = VALUES(error_message), " +
+                "retry_count = VALUES(retry_count), " +
+                "sent_at = NOW()";
 
         try (PreparedStatement pstmt = connection.prepareStatement(query)) {
             pstmt.setString(1, recipientEmail);
@@ -97,6 +103,7 @@ public class DatabaseEmailRecipientService {
             pstmt.executeUpdate();
         } catch (SQLException e) {
             System.err.println("Error logging email: " + e.getMessage());
+            e.printStackTrace();
         }
     }
 
