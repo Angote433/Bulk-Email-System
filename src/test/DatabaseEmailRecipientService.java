@@ -24,52 +24,30 @@ public class DatabaseEmailRecipientService {
         this.connection = connection;
     }
 
-    public List<EmailRecipientData> getAllActiveRecipients() throws SQLException {
+    public List<EmailRecipientData> getPendingEmailsFromLog(int limit) throws SQLException {
         List<EmailRecipientData> recipients = new ArrayList<>();
 
-        String query = "SELECT email, first_name, last_name, phone_number " +
-                "FROM recipients WHERE is_active = 1 OR is_active = true";
-
-        try (Statement stmt = connection.createStatement();
-             ResultSet rs = stmt.executeQuery(query)) {
-
-            while (rs.next()) {
-                EmailRecipientData recipient = new EmailRecipientData(
-                        rs.getString("email"),
-                        rs.getString("first_name"),
-                        rs.getString("last_name"),
-                        rs.getString("phone_number")
-                );
-                recipients.add(recipient);
-            }
-        }
-
-        return recipients;
-    }
-
-    public List<EmailRecipientData> getRecipientsByBatchId(String batchId) throws SQLException {
-        List<EmailRecipientData> recipients = new ArrayList<>();
-
-        String query = "SELECT r.email, r.first_name, r.last_name, r.phone_number, " +
-                "t.transaction_id, t.amount, t.status " +
-                "FROM recipients r " +
-                "JOIN transactions t ON r.id = t.recipient_id " +
-                "WHERE t.batch_id = ?";
+        String query = "SELECT id, recipient_email, subject, body, priority " +
+                "FROM email_log " +
+                "WHERE status = 'pending' " +
+                "AND (scheduled_time IS NULL OR scheduled_time <= NOW()) " +
+                "ORDER BY priority DESC, created_at ASC " +
+                "LIMIT ?";
 
         try (PreparedStatement pstmt = connection.prepareStatement(query)) {
-            pstmt.setString(1, batchId);
+            pstmt.setInt(1, limit);
 
             try (ResultSet rs = pstmt.executeQuery()) {
                 while (rs.next()) {
                     EmailRecipientData recipient = new EmailRecipientData(
-                            rs.getString("email"),
-                            rs.getString("first_name"),
-                            rs.getString("last_name"),
-                            rs.getString("phone_number")
+                            rs.getString("recipient_email"),
+                            "", "", "" // firstName, lastName, phoneNumber not needed
                     );
-                    recipient.setTransactionId(rs.getString("transaction_id"));
-                    recipient.setAmount(rs.getDouble("amount"));
-                    recipient.setStatus(rs.getString("status"));
+
+                    // Use existing fields to store email_log data
+                    recipient.setTransactionId(String.valueOf(rs.getInt("id")));
+                    recipient.setStatus(rs.getString("subject"));
+                    // Body is fetched separately when needed
 
                     recipients.add(recipient);
                 }
@@ -80,105 +58,101 @@ public class DatabaseEmailRecipientService {
     }
 
     /**
-     * Log email with retry_count and email_body
+     * Get email body from email_log
      */
-    public void logEmailWithRetry(String recipientEmail, String subject, String emailBody,
-                                  String status, String errorMessage, int retryCount) {
-        String query = "INSERT INTO email_logs (recipient_email, subject, email_body, status, error_message, retry_count, sent_at) " +
-                "VALUES (?, ?, ?, ?, ?, ?, NOW()) " +
-                "ON DUPLICATE KEY UPDATE " +
-                "email_body = VALUES(email_body), " +
-                "status = VALUES(status), " +
-                "error_message = VALUES(error_message), " +
-                "retry_count = VALUES(retry_count), " +
-                "sent_at = NOW()";
+    public String getEmailBody(int emailId) throws SQLException {
+        String query = "SELECT body FROM email_log WHERE id = ?";
 
         try (PreparedStatement pstmt = connection.prepareStatement(query)) {
-            pstmt.setString(1, recipientEmail);
-            pstmt.setString(2, subject);
-            pstmt.setString(3, emailBody);
-            pstmt.setString(4, status);
-            pstmt.setString(5, errorMessage);
-            pstmt.setInt(6, retryCount);
+            pstmt.setInt(1, emailId);
+            ResultSet rs = pstmt.executeQuery();
+
+            if (rs.next()) {
+                return rs.getString("body");
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Update email_log status after sending
+     */
+    public void updateEmailLogStatus(int emailId, String status, String errorMessage) {
+        String query;
+
+        if ("sent".equals(status)) {
+            query = "UPDATE email_log SET status = 'sent', sent_at = NOW(), " +
+                    "attempts = attempts + 1 WHERE id = ?";
+        } else {
+            query = "UPDATE email_log SET status = 'failed', error_message = ?, " +
+                    "attempts = attempts + 1, last_attempt_at = NOW() WHERE id = ?";
+        }
+
+        try (PreparedStatement pstmt = connection.prepareStatement(query)) {
+            if ("sent".equals(status)) {
+                pstmt.setInt(1, emailId);
+            } else {
+                pstmt.setString(1, errorMessage);
+                pstmt.setInt(2, emailId);
+            }
             pstmt.executeUpdate();
         } catch (SQLException e) {
-            System.err.println("Error logging email: " + e.getMessage());
-            e.printStackTrace();
+            System.err.println("Error updating email_log: " + e.getMessage());
         }
     }
 
     /**
-     * Get failed emails with retry_count < maxRetries
+     * Get failed emails that haven't exceeded max retry attempts
      */
-    public List<FailedEmailData> getFailedEmailsForRetry(String subject, int maxRetries) throws SQLException {
-        List<FailedEmailData> failedEmails = new ArrayList<>();
+    public List<EmailRecipientData> getFailedEmailsForRetry(int maxAttempts) throws SQLException {
+        List<EmailRecipientData> recipients = new ArrayList<>();
 
-        // Get distinct failed emails with their latest retry_count
-        String query = "SELECT recipient_email, subject, email_body, error_message, " +
-                "MAX(retry_count) as max_retry_count " +
-                "FROM email_logs " +
-                "WHERE subject = ? " +
-                "AND status = 'FAILED' " +
-                "GROUP BY recipient_email, subject, email_body, error_message " +
-                "HAVING MAX(retry_count) < ?";
+        String query = "SELECT id, recipient_email, subject, body, priority, attempts " +
+                "FROM email_log " +
+                "WHERE status = 'failed' " +
+                "AND attempts < ? " +
+                "ORDER BY priority DESC, last_attempt_at ASC";
 
         try (PreparedStatement pstmt = connection.prepareStatement(query)) {
-            pstmt.setString(1, subject);
-            pstmt.setInt(2, maxRetries);
+            pstmt.setInt(1, maxAttempts);
 
             try (ResultSet rs = pstmt.executeQuery()) {
                 while (rs.next()) {
-                    FailedEmailData failedEmail = new FailedEmailData(
+                    EmailRecipientData recipient = new EmailRecipientData(
                             rs.getString("recipient_email"),
-                            rs.getString("subject"),
-                            rs.getString("email_body"),
-                            rs.getString("error_message"),
-                            rs.getInt("max_retry_count")
+                            "", "", ""
                     );
-                    failedEmails.add(failedEmail);
+
+                    recipient.setTransactionId(String.valueOf(rs.getInt("id")));
+                    recipient.setStatus(rs.getString("subject"));
+                    recipient.setAmount(rs.getInt("attempts")); // Store current attempts
+
+                    recipients.add(recipient);
                 }
             }
         }
 
-        return failedEmails;
+        return recipients;
     }
 
     /**
-     * Get permanently failed emails (retry_count >= maxRetries)
+     * Get count of permanently failed emails (exceeded max attempts)
      */
-    public List<FailedEmailData> getPermanentlyFailedEmails(String subject, int maxRetries) throws SQLException {
-        List<FailedEmailData> permanentFailures = new ArrayList<>();
-
-        String query = "SELECT recipient_email, subject, email_body, error_message, " +
-                "MAX(retry_count) as max_retry_count " +
-                "FROM email_logs " +
-                "WHERE subject = ? " +
-                "AND status = 'FAILED' " +
-                "GROUP BY recipient_email, subject, email_body, error_message " +
-                "HAVING MAX(retry_count) >= ?";
+    public int getPermanentlyFailedCount(int maxAttempts) throws SQLException {
+        String query = "SELECT COUNT(*) as count FROM email_log " +
+                "WHERE status = 'failed' AND attempts >= ?";
 
         try (PreparedStatement pstmt = connection.prepareStatement(query)) {
-            pstmt.setString(1, subject);
-            pstmt.setInt(2, maxRetries);
+            pstmt.setInt(1, maxAttempts);
+            ResultSet rs = pstmt.executeQuery();
 
-            try (ResultSet rs = pstmt.executeQuery()) {
-                while (rs.next()) {
-                    FailedEmailData failedEmail = new FailedEmailData(
-                            rs.getString("recipient_email"),
-                            rs.getString("subject"),
-                            rs.getString("email_body"),
-                            rs.getString("error_message"),
-                            rs.getInt("max_retry_count")
-                    );
-                    permanentFailures.add(failedEmail);
-                }
+            if (rs.next()) {
+                return rs.getInt("count");
             }
         }
 
-        return permanentFailures;
-    }
-    public void logEmailSent(String recipientEmail, String subject, String status, String errorMessage) {
-        logEmailWithRetry(recipientEmail, subject, null, status, errorMessage, 0);
+        return 0;
     }
 }
 
